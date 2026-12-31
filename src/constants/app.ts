@@ -1,5 +1,5 @@
 /** 小程序版本号：每次发版时同步更新，埋点用它区分版本 */
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 
 /** 埋点事件名常量，避免手写字符串写错 */
 export const TRACK = {
