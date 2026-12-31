@@ -84,7 +84,7 @@ export default function PriceNote({ eventId, openid }: { eventId: string; openid
   return (
     <View className="price-note">
       <View className="price-note__body">
-        <Text className="price-note__offer">GPT Plus 代充 ¥125/月</Text>
+        <Text className="price-note__offer">GPT 代充：Plus ¥125/月，另有高额度套餐</Text>
         <Button className="price-note__contact" aria-label={'复制微信号 ' + WECHAT_ID}
           onClick={copyContact} hoverClass="price-note__pressed">
           <Text className="price-note__dot">·</Text>微信 {WECHAT_ID}

@@ -37,6 +37,12 @@
     color: #9ca2a5;
   }
   &__pressed { color: #414b49; }
+
+  @media (max-width: 369PX) {
+    &__body { align-items: flex-start; flex-direction: column; }
+    &__dot { display: none; }
+    &__contact { line-height: 28px; }
+  }
 }
 
 .price-note-anchor { height: 8px; margin-bottom: -8px; }
