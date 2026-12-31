@@ -13,6 +13,7 @@ import guideGif from '@/assets/guide/time-select-guide.gif';
 import { usePageView } from '@/hooks/usePageView';
 import { track } from '@/services/telemetry';
 import { TRACK } from '@/constants/app';
+import { markOwnSubmission } from '@/services/priceNote';
 
 const TEMPLATE_ID = 'WENxWVN5m0myVwQAeA99G9ryFIhFHu5hcQFb1BLaSJU';
 const PRESET_UNAVAILABLE_TIP_KEY = 'guide_preset_unavailable_seen';
@@ -307,6 +308,7 @@ export default function SelectTime() {
       Taro.hideLoading();
 
       if (result.success) {
+        if (!isProxyMode && currentUser?.openid) markOwnSubmission(event.id, currentUser.openid);
         Taro.showToast({
           title: isUpdate ? '修改成功' : '提交成功',
           icon: 'success',

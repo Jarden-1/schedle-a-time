@@ -20,6 +20,10 @@ export const TRACK = {
   EVENT_CREATE_FAIL: 'event_create_fail',
   EVENT_CREATE_NEED_LOGIN: 'event_create_need_login',
 
+  PRICE_NOTE_IMPRESSION: 'price_note_impression',
+  PRICE_NOTE_COPY: 'price_note_copy',
+  PRICE_NOTE_CLOSE: 'price_note_close',
+
   SELECT_SUBMIT: 'select_submit',
   SELECT_SUCCESS: 'select_success',
   SELECT_FAIL: 'select_fail',

@@ -1434,6 +1434,48 @@ app.post('/api/user/profile', verifyToken, async (req, res) => {
   }
 });
 
+// 只为本人已提交的活动申请展示。按北京时间自然日限一次，跨设备并发时只允许一个请求成功。
+app.post('/api/user/price-note/claim', verifyToken, async (req, res) => {
+  const { openid } = req.user;
+  const eventId = req.body?.eventId;
+  if (!openid || typeof eventId !== 'string' || !eventId) {
+    return res.status(400).json({ success: false, error: '缺少用户或活动信息' });
+  }
+  const deny = () => res.json({ success: true, allowed: false });
+  const submitted = await Event.exists({
+    id: eventId, participants: { $elemMatch: { openid, hasSubmitted: true } }
+  });
+  if (!submitted) return deny();
+
+  const pref = await UserPreference.findOne({ openid }, { priceNoteNextAt: 1 });
+  const now = Date.now();
+  if (pref?.priceNoteNextAt > now) return deny();
+  const day = 86400000;
+  const offset = 8 * 3600000;
+  const nextMidnight = (Math.floor((now + offset) / day) + 1) * day - offset;
+  try {
+    // 用旧值做条件，避免并发申请或关闭操作被后到的请求覆盖。
+    const claimed = await UserPreference.findOneAndUpdate(
+      { openid, priceNoteNextAt: pref?.priceNoteNextAt ?? null },
+      { $set: { priceNoteNextAt: nextMidnight } },
+      { upsert: !pref, returnDocument: 'after' }
+    );
+    res.json({ success: true, allowed: !!claimed });
+  } catch (err) {
+    if (err.code === 11000) return deny(); // 首次创建时，另一台设备已先写入
+    throw err;
+  }
+});
+
+app.post('/api/user/price-note/close', verifyToken, async (req, res) => {
+  const { openid } = req.user;
+  if (!openid) return res.status(401).json({ success: false });
+  await UserPreference.updateOne(
+    { openid }, { $max: { priceNoteNextAt: Date.now() + 7 * 86400000 } }, { upsert: true }
+  );
+  res.json({ success: true });
+});
+
 app.get('/api/user/weekly-unavailable', verifyToken, async (req, res) => {
   try {
     const preference = await UserPreference.findOne({ openid: req.user.openid });

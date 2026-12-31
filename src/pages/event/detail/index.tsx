@@ -1,4 +1,4 @@
-import Taro, { useLoad, useShareAppMessage, useDidShow } from '@tarojs/taro';
+import Taro, { useLoad, useShareAppMessage, useDidShow, useDidHide } from '@tarojs/taro';
 import { View, Text, Button, Image, Picker } from '@tarojs/components';
 import { useState, useCallback, useEffect } from 'react';
 import { Event, EventStatus } from '@/types';
@@ -12,6 +12,8 @@ import './index.scss';
 import { usePageView } from '@/hooks/usePageView';
 import { track } from '@/services/telemetry';
 import { TRACK } from '@/constants/app';
+import { takeOwnSubmission } from '@/services/priceNote';
+import PriceNote from './PriceNote';
 
 export default function EventDetail() {
   usePageView('event_detail');
@@ -20,6 +22,8 @@ export default function EventDetail() {
   const [myNickname, setMyNickname] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
+  const [submittedForNote, setSubmittedForNote] = useState(false);
+  useDidHide(() => setSubmittedForNote(false));
 
   // 🚨 新增：内联编辑模式的状态
   const [editingField, setEditingField] = useState<'date' | 'time' | null>(null);
@@ -161,6 +165,7 @@ export default function EventDetail() {
     const pages = Taro.getCurrentPages();
     const currentPage = pages[pages.length - 1];
     const id = currentPage.options?.id;
+    setSubmittedForNote(takeOwnSubmission(id, currentUser?.openid));
     if (id) loadEvent(id);
   });
 
@@ -604,6 +609,9 @@ export default function EventDetail() {
             </Button>
           </View>
         )}
+        {submittedForNote && hasSubmitted && myOpenid && event.id === eventId ? (
+          <PriceNote key={myOpenid} openid={myOpenid} eventId={event.id} />
+        ) : null}
       </View>
 
       {/* 🚨 发起人/管理员任何状态都能查看决策面板；普通参与者仅在面板公开且未确认时可看 */}
