@@ -2,6 +2,7 @@ import Taro, { useDidShow } from '@tarojs/taro';
 import { View, Text, Button, Image, Input } from '@tarojs/components';
 import { useState, useMemo, useCallback, useRef } from 'react';
 import { useAppStore } from '@/store';
+import { nicknameError } from '@/utils/nickname';
 import { uploadAvatarToServer } from '@/services/avatar';
 import { isDebugPanelEnabled, setDebugPanelEnabled, switchToDebugIdentity, switchToSelf } from '@/services/debugIdentity';
 import { buildUserProfile, hasCompleteUserProfile } from '@/utils';
@@ -89,25 +90,31 @@ export default function Profile() {
 
       try {
         const { fileId, previewUrl } = await p;
+        if (avatarUploadPromiseRef.current !== p) return;
         setAvatarFileId(fileId);
         setAvatarPreview(previewUrl);
       } catch (err: any) {
-        setShowNicknameModal(false);
-        resetPendingProfile();
+        if (avatarUploadPromiseRef.current !== p) return;
+        setAvatarPreview(avatarFileId);
+        setAvatarFileId(avatarFileId);
         Taro.showToast({ title: err?.message || '头像处理失败', icon: 'none' });
       } finally {
-        setUploadingAvatar(false);
-        setChoosingAvatar(false);
+        if (avatarUploadPromiseRef.current === p) {
+          avatarUploadPromiseRef.current = null;
+          setUploadingAvatar(false);
+          setChoosingAvatar(false);
+        }
       }
     },
-    [choosingAvatar, resetPendingProfile, saving, uploadAvatarToCloud]
+    [avatarFileId, choosingAvatar, saving, uploadAvatarToCloud]
   );
 
   const completeLogin = useCallback(
     async (rawNick: string) => {
       const nick = rawNick.trim();
-      if (!nick) {
-        Taro.showToast({ title: '请点击输入框获取昵称', icon: 'none' });
+      const error = nicknameError(nick);
+      if (error) {
+        Taro.showToast({ title: error, icon: 'none' });
         return;
       }
       if (saving) return;
@@ -133,11 +140,11 @@ export default function Profile() {
           throw new Error('请先选择头像');
         }
 
-        // 🚨 2. 核心大换血：直接调用咱们自己后端的微信静默登录，拿取 OpenID！
-        const userRes = await loginWithWeChat();
-        if (!userRes?.openid) {
-          throw new Error('连接服务器登录失败，请检查网络');
-        }
+        const cached = useAppStore.getState().currentUser;
+        const userRes = cached?.openid && Taro.getStorageSync('token') ? cached : await loginWithWeChat();
+        if (!userRes?.openid) throw new Error('连接服务器登录失败，请检查网络');
+        const saved = await updateUserProfileAPI(nick, finalFileId);
+        if (!saved) throw new Error('资料保存失败，请重试');
 
         setCurrentUser(buildUserProfile(userRes.openid, nick, finalFileId));
         setUserNickName(nick);
@@ -145,9 +152,6 @@ export default function Profile() {
         setShowNicknameModal(false);
         resetPendingProfile();
 
-        await updateUserProfileAPI(nick, finalFileId);
-
-        // 恢复正常的提示语
         Taro.showToast({ title: '登录成功', icon: 'success' });
       } catch (err: any) {
         Taro.showToast({ title: err?.message || '登录失败', icon: 'none' });
@@ -155,7 +159,7 @@ export default function Profile() {
         setSaving(false);
       }
     },
-    [avatarFileId, loginWithWeChat, resetPendingProfile, saving, setCurrentUser, setUserNickName, updateUserProfileAPI]
+    [avatarFileId, currentUser?.avatarUrl, loginWithWeChat, resetPendingProfile, saving, setCurrentUser, setUserNickName, updateUserProfileAPI]
   );
 
   const handleModalCancel = useCallback(() => {
@@ -346,7 +350,7 @@ export default function Profile() {
 
             <Input
               className="nickname-modal-input"
-              type="nickname"
+              type="nickname" maxlength={-1}
               placeholder="点击输入框获取昵称"
               value={nickNameDraft}
               disabled={saving}

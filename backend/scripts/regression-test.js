@@ -624,10 +624,69 @@ const test = async (name, fn) => {
     assert.strictEqual(events.get(event.id).status, 'CLOSED');
   });
 
+  await test('昵称支持21字及带表情的50字符，空白仍拒绝', async () => {
+    for (const nickName of ['x'.repeat(21), '组'.repeat(49) + '😊', '   ']) {
+      const res = await invoke('POST', '/api/user/profile', { openid: 'creator', body: { nickName } });
+      assert.strictEqual(res.statusCode, nickName.trim() ? 200 : 400);
+    }
+  });
+
+  await test('关闭参与者邀请时仅管理员可生成活动专属邀请，切换开关后旧邀请失效', async () => {
+    const event = seedEvent({ allowInvite: false, adminIds: ['alice'] });
+    const params = { id: event.id };
+    const view = async openid => (await invoke('GET', '/api/events/:id', { openid, params })).body.data;
+    const token = (await view('creator')).inviteToken;
+    assert.ok(token);
+    assert.strictEqual((await view('alice')).inviteToken, token);
+    assert.strictEqual((await view('bob')).inviteToken, undefined);
+    const join = (id, openid) => invoke('POST', '/api/events/:id/availability', {
+      openid, params: { id }, body: { nickName: '访客', availableSlots: [], inviteToken: token }
+    });
+    assert.strictEqual((await join(seedEvent({ allowInvite: false }).id, 'guest')).statusCode, 403);
+    assert.strictEqual((await join(event.id, 'guest')).statusCode, 200);
+    for (const allowInvite of [true, false]) {
+      const result = await invoke('PUT', '/api/events/:id', { openid: 'creator', params, body: { allowInvite } });
+      assert.strictEqual(result.statusCode, 200);
+    }
+    assert.strictEqual((await join(event.id, 'new-guest')).statusCode, 403);
+  });
+
+  await test('多年日期可创建和填报，闰日合法，假日期与越界日期被拒绝', async () => {
+    const id = 'long-date-only';
+    const created = await invoke('POST', '/api/events', {
+      openid: 'creator', body: { id, title: '跨年', timeMode: 'date_only', granularity: 30,
+        dateRange: { start: '2026-01-01', end: '2036-12-31' } }
+    });
+    assert.strictEqual(created.statusCode, 200, JSON.stringify(created.body));
+    for (const date of ['2028-02-29', '2027-02-29', '2037-01-01']) {
+      const res = await invoke('POST', '/api/events/:id/availability', {
+        openid: 'creator', params: { id }, body: { nickName: '跨年', availableSlots: [date] }
+      });
+      assert.strictEqual(res.statusCode, date === '2028-02-29' ? 200 : 400);
+    }
+  });
+
+  await test('整年日期可一次确认，仍拒绝倒置的日期范围', async () => {
+    const event = seedEvent({ timeMode: 'date_only', dateRange: { start: '2027-01-01', end: '2028-12-31' } });
+    const params = { id: event.id };
+    const invalid = await invoke('PUT', '/api/events/:id', {
+      openid: 'creator', params, body: { dateRange: { start: '2028-01-01', end: '2027-12-31' } }
+    });
+    assert.strictEqual(invalid.statusCode, 400);
+    const confirmedSlots = Array.from({ length: 731 }, (_, i) => ({
+      date: new Date(Date.UTC(2027, 0, 1 + i)).toISOString().slice(0, 10)
+    }));
+    const result = await invoke('POST', '/api/events/:id/confirm', {
+      openid: 'creator', params, body: { confirmedSlots }
+    });
+    assert.strictEqual(result.statusCode, 200);
+    assert.strictEqual(result.body.data.confirmedSlots.length, 731);
+  });
+
   await test('用户资料昵称超长被拒绝', async () => {
     const res = await invoke('POST', '/api/user/profile', {
       openid: 'creator',
-      body: { nickName: 'x'.repeat(21) }
+      body: { nickName: 'x'.repeat(51) }
     });
     assert.strictEqual(res.statusCode, 400);
   });

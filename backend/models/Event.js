@@ -33,6 +33,7 @@ const EventSchema = new mongoose.Schema({
   timeRange: { start: String, end: String },
   granularity: Number,
   allowInvite: Boolean,
+  inviteVersion: String,
   isDecisionPublic: Boolean,
   status: { type: String, default: 'ACTIVE' },
   adminIds: [String],

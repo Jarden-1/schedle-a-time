@@ -1,9 +1,11 @@
+import { vibrateShort } from '@/utils/haptics';
 import Taro, { useLoad } from '@tarojs/taro';
 import { View, Text, Button, ScrollView, Image, Slider, Switch } from '@tarojs/components';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Event, CandidateSlot, TimeMode } from '@/types';
 import { useAppStore } from '@/store';
-import { formatDate, formatTime, parseSlotKey, findBestSlidingWindows, findBestDateWindows, generateTimeSlots, generateDateSlots, getParticipantDisplayName, getParticipantKey } from '@/utils';
+import { formatDate, formatTime, parseSlotKey, findBestSlidingWindows, findBestDateWindows, getParticipantDisplayName, getParticipantKey } from '@/utils';
+import DatePager, { useDatePage } from '@/components/DatePager';
 import TimeGridSelector from '@/components/TimeGridSelector';
 import RecommendCard from './RecommendCard';
 import DecisionEmptyState from './DecisionEmptyState';
@@ -188,47 +190,11 @@ export default function DecisionPanel() {
     };
   };
 
-  // 1. 提取去重后的时间行标签和日期列标签 (🚨 生成全局全量网格)
-  const { rowLabels, dateLabels, slotKeys } = useMemo(() => {
-    if (!event) return { rowLabels: [], dateLabels: [], slotKeys: [] };
-
-    const allKeys: string[] = [];
-    if (isDateOnly) {
-      // 🚨 用 dayjs 生成日期，避免 toISOString() 在东八区凌晨退回前一天
-      allKeys.push(...generateDateSlots(event.dateRange.start, event.dateRange.end));
-    } else {
-      const slots = generateTimeSlots(
-        event.dateRange.start,
-        event.dateRange.end,
-        event.timeRange?.start || '09:00',
-        event.timeRange?.end || '18:00',
-        event.granularity
-      );
-      allKeys.push(...slots);
-    }
-
-    const dates = new Set<string>();
-    const times = new Set<string>();
-
-    allKeys.forEach(k => {
-      try {
-        const { date, startTime } = parseSlotKey(k);
-        dates.add(date);
-        if (startTime) times.add(startTime);
-      } catch { /* ignore */ }
-    });
-
-    return {
-      rowLabels: Array.from(times).sort(),
-      dateLabels: Array.from(dates).sort(),
-      slotKeys: allKeys
-    };
-  }, [event, isDateOnly]);
-
-  const maxTargetDays = Math.max(1, dateLabels.length);
+  const { rowLabels, dateLabels, slotKeys, days, pager, showDate } = useDatePage(event);
+  const maxTargetDays = Math.max(1, days);
   const durationSliderTicks = useMemo(() => (
     isDateOnly
-      ? Array.from({ length: maxTargetDays }, (_, index) => index + 1)
+      ? Array.from({ length: Math.min(31, maxTargetDays) }, (_, index) => index + 1)
       : Array.from({ length: 16 }, (_, index) => 30 + index * 30)
   ), [isDateOnly, maxTargetDays]);
 
@@ -291,6 +257,7 @@ export default function DecisionPanel() {
   }, [selectedKeys, slotByKey, participantIds, nameById, vipKeys, isDateOnly]);
 
   const handleTop5Click = (slotKeys: string[]) => {
+    if (slotKeys.length) showDate(slotKeys[0].slice(0, 10));
     setSelectedKeys(new Set(slotKeys));
   };
 
@@ -602,7 +569,7 @@ export default function DecisionPanel() {
                   <View className="pill-buttons">
                     <View className="pill-btn" onClick={() => setSelectedKeys(new Set())}>清空</View>
                     <View className={`pill-btn ${forceDragMode ? 'pill-btn--active' : ''}`} onClick={() => {
-                      try { Taro.vibrateShort(); } catch { }
+                      void vibrateShort();
                       setForceDragMode(v => !v);
                     }}>
                       {forceDragMode ? '关闭连选' : '开启连选'}
@@ -616,9 +583,10 @@ export default function DecisionPanel() {
                 </View>
               </View>
 
-              {/* 🚨 重构：开启 TimeGridSelector 的多选联动，并补充多选操作栏 */}
+              <DatePager {...pager} />
               <View className="time-grid-container time-grid-container--matrix">
                 <TimeGridSelector
+                  key={pager.from}
                   slotKeys={slotKeys}
                   selected={selectedKeys}
                   onChange={(next) => setSelectedKeys(next)}
@@ -636,6 +604,7 @@ export default function DecisionPanel() {
           {candidateSlots.length > 0 && isDateOnly && dateLabels.length > 0 && (
             <View className="date-only-section">
               <Text className="section-title">🟩 全部候选日期</Text>
+              <DatePager {...pager} />
               <View className="date-grid">
                 {/* 🚨 核心修复：遍历所有生成的 dateLabels，而不是只有人投过的 candidateSlots */}
                 {dateLabels.map((dateStr) => {

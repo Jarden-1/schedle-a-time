@@ -6,6 +6,7 @@ import { useAppStore } from '@/store';
 import { buildUserProfile, formatDate, formatTime, generateShareInfo, hasCompleteUserProfile } from '@/utils';
 import Loading from '@/components/Loading';
 import EmptyState from '@/components/EmptyState';
+import { nicknameError } from '@/utils/nickname';
 import LoginCard from '@/components/LoginCard';
 import { getEventStatus, getMergedConfirmedSlots, isEventLocked } from './helpers';
 import './index.scss';
@@ -152,7 +153,9 @@ export default function EventDetail() {
     }
   }, [eventLoadError]);
 
+  const [invite, setInvite] = useState('');
   useLoad((options) => {
+    if (options.invite && /^[a-f0-9]{64}$/.test(options.invite)) setInvite(options.invite);
     const { id } = options;
     if (id) loadEvent(id);
   });
@@ -173,6 +176,19 @@ export default function EventDetail() {
     Taro.showShareMenu({ withShareTicket: true });
   };
 
+  const openSelection = (openid: string, name: string) => {
+    if (!event) return;
+    if (event.allowInvite === false && !invite && !event.viewerCanManage
+      && !event.participants.some(p => p.openid === openid)) {
+      Taro.showToast({ title: '请让发起人或管理员重新分享邀请', icon: 'none' });
+      return;
+    }
+    Taro.navigateTo({
+      url: '/pages/event/select/index?id=' + event.id + '&nickname=' + encodeURIComponent(name)
+        + (invite ? '&invite=' + invite : '')
+    });
+  };
+
   const handleLoginSuccess = (user: any) => {
     setCurrentUser(buildUserProfile(user.openid || user.id, user.nickName || '', user.avatarUrl || user.avatarFileId || ''));
     setUserNickName(user.nickName || '');
@@ -182,9 +198,7 @@ export default function EventDetail() {
     if (event) {
       Taro.showToast({ title: '登录成功，正在进入选择页', icon: 'success' });
       setTimeout(() => {
-        Taro.navigateTo({
-          url: `/pages/event/select/index?id=${event.id}&nickname=${encodeURIComponent(user.nickName || '')}`
-        });
+        openSelection(user.openid || user.id, user.nickName || '');
       }, 200);
       return;
     }
@@ -209,11 +223,7 @@ export default function EventDetail() {
         return;
       }
 
-      const nickname = current.nickName.trim();
-
-      Taro.navigateTo({
-        url: `/pages/event/select/index?id=${event.id}&nickname=${encodeURIComponent(nickname)}`
-      });
+      openSelection(current.openid || current.id, current.nickName.trim());
     } finally {
       setActionLoading(false);
     }
@@ -242,6 +252,11 @@ export default function EventDetail() {
           // 防止管理员自己手痒加了后缀重复
           if (rawName.endsWith('(代填)')) rawName = rawName.replace(/\(代填\)$/, '').trim();
           const proxyName = `${rawName} (代填)`;
+          const error = nicknameError(rawName) || nicknameError(proxyName);
+          if (error) {
+            Taro.showToast({ title: rawName ? '代填昵称最多45个字符' : error, icon: 'none' });
+            return;
+          }
           Taro.navigateTo({
             url: `/pages/event/select/index?id=${event.id}&nickname=${encodeURIComponent(proxyName)}&isProxy=1`
           });
@@ -385,13 +400,13 @@ export default function EventDetail() {
       return;
     }
 
-    const canShare = isCreator || event.allowInvite;
+    const canShare = canManage || event.allowInvite;
     if (canShare) {
       Taro.showShareMenu({ withShareTicket: true });
     } else {
       Taro.hideShareMenu();
     }
-  }, [event, isCreator]);
+  }, [event, canManage]);
 
   if (storeLoading && !event) {
     return (

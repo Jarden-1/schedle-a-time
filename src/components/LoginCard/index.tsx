@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import Taro from '@tarojs/taro';
 import { View, Text, Button, Image, Input } from '@tarojs/components';
 import { useAppStore } from '@/store';
+import { nicknameError } from '@/utils/nickname';
 import { uploadAvatarToServer } from '@/services/avatar';
 import { track } from '@/services/telemetry';
 import { TRACK } from '@/constants/app';
@@ -63,17 +64,19 @@ export default function LoginCard({
         setAvatarFileId(fileId);
         setAvatarPreview(previewUrl);
       } catch (err: any) {
+        setAvatarPreview(avatarFileId);
         Taro.showToast({ title: err.message || '头像处理失败', icon: 'none' });
       } finally {
         setSaving(false);
       }
     },
-    [loginWithWeChat]
+    [avatarFileId, loginWithWeChat]
   );
 
   const handleSave = useCallback(async () => {
-    if (!nickName.trim()) {
-      Taro.showToast({ title: '请先获取/填写昵称', icon: 'none' });
+    const error = nicknameError(nickName);
+    if (error) {
+      Taro.showToast({ title: error, icon: 'none' });
       return;
     }
     if (!avatarFileId) {
@@ -83,7 +86,8 @@ export default function LoginCard({
 
     setSaving(true);
     try {
-      const userRes = await loginWithWeChat();
+      const cached = useAppStore.getState().currentUser;
+      const userRes = cached?.openid && Taro.getStorageSync('token') ? cached : await loginWithWeChat();
       if (!userRes?.openid) {
         throw new Error('登录失败');
       }
@@ -139,7 +143,7 @@ export default function LoginCard({
         <Text className="label">昵称</Text>
         <Input
           className="nickname-input"
-          type="nickname"
+          type="nickname" maxlength={-1}
           placeholder="点击输入框一键获取微信昵称"
           value={nickName}
           onInput={(e: any) => setNickName(e.detail.value)}

@@ -6,6 +6,7 @@ const multer = require('multer');
 const sharp = require('sharp');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
+const { createHmac, randomUUID } = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const Event = require('./models/Event');
@@ -35,6 +36,8 @@ app.use(cors({
     return callback(null, false);
   }
 }));
+// 长期活动会提交大量格子，其他接口仍使用默认大小。
+app.use(['/api/events/:id/availability', '/api/events/:id/confirm'], express.json({ limit: '8mb' }));
 app.use(express.json());
 
 // 🚨 轻量限流：防止 /login、/upload 被脚本刷爆（Nginx 层再做一层更稳）
@@ -333,6 +336,11 @@ const projectParticipant = (participant, viewerOpenid, fullAccess, includeSlots 
   return view;
 };
 
+// 仅用于加入对应活动，不可当作登录凭证。旧活动不需要迁移。
+const eventInvite = event => createHmac('sha256', process.env.JWT_SECRET)
+  .update(JSON.stringify(['event-invite', event.id, event.creatorId, event.createdAt, event.inviteVersion]))
+  .digest('hex');
+
 const projectEventForViewer = (event, viewerOpenid, options = {}) => {
   const includeSlots = options.includeSlots !== false;
   const plain = (event && typeof event.toObject === 'function') ? event.toObject() : { ...(event || {}) };
@@ -346,6 +354,7 @@ const projectEventForViewer = (event, viewerOpenid, options = {}) => {
   );
   return {
     ...plain,
+    inviteToken: canManage && plain.allowInvite === false ? eventInvite(plain) : undefined,
     participants,
     submittedCount: participants.filter(p => p.hasSubmitted).length,
     viewerCanManage: canManage,
@@ -353,7 +362,11 @@ const projectEventForViewer = (event, viewerOpenid, options = {}) => {
   };
 };
 
-const DATE_SPAN_LIMIT_DAYS = 366;
+const validateNickname = (name) => {
+  if (typeof name !== 'string' || !name.trim()) return '请填写昵称';
+  if (Array.from(name.trim()).length > 50) return '昵称最多50个字符，请缩短后重试';
+  return '';
+};
 
 const isValidDateString = (value) => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -364,13 +377,6 @@ const isValidDateString = (value) => {
     && date.getUTCMonth() === month - 1
     && date.getUTCDate() === day;
 };
-
-const dateToDayNumber = (value) => {
-  const [year, month, day] = value.split('-').map(Number);
-  return Math.floor(Date.UTC(year, month - 1, day) / 86400000);
-};
-
-const countDaysInclusive = (start, end) => dateToDayNumber(end) - dateToDayNumber(start) + 1;
 
 const isValidTimeString = (value) => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 
@@ -394,38 +400,22 @@ const isDateWithinRange = (date, dateRange) => {
   return date >= dateRange.start && date <= dateRange.end;
 };
 
-const generateDateSlotKeys = (start, end) => {
-  if (!isValidDateString(start) || !isValidDateString(end) || start > end) return [];
-  const keys = [];
-  const endDay = dateToDayNumber(end);
-  for (let day = dateToDayNumber(start); day <= endDay; day++) {
-    keys.push(new Date(day * 86400000).toISOString().slice(0, 10));
+// 跨度不限。只生成一天的合法时段，按提交的日期校验，避免枚举整个活动。
+const createSlotValidator = (event) => {
+  const { start, end } = event?.dateRange || {};
+  if (!isValidDateString(start) || !isValidDateString(end) || start > end) return null;
+  const validDay = date => date >= start && date <= end && isValidDateString(date);
+  if (String(event.timeMode).toLowerCase() === 'date_only') return validDay;
+
+  const step = Number(event.granularity);
+  const from = timeToMinutes(event.timeRange?.start || '09:00');
+  const to = timeToMinutes(event.timeRange?.end || '18:00');
+  if (!Number.isInteger(step) || step <= 0 || from + step > to) return null;
+  const suffixes = new Set();
+  for (let m = from; m + step <= to; m += step) {
+    suffixes.add('_' + minutesToTime(m) + '-' + minutesToTime(m + step));
   }
-  return keys;
-};
-
-// 「合法格子」白名单：创建、修改、提交、确认都复用同一份定义
-const generateEventSlotKeys = (event) => {
-  if (!event || !event.dateRange || !event.dateRange.start || !event.dateRange.end) return [];
-  const dates = generateDateSlotKeys(event.dateRange.start, event.dateRange.end);
-  if (dates.length === 0) return [];
-
-  const timeMode = String(event.timeMode || '').toLowerCase();
-  if (timeMode === 'date_only') return dates;
-
-  const granularity = Number(event.granularity);
-  if (!Number.isFinite(granularity) || granularity <= 0) return [];
-  const startMinutes = timeToMinutes(event.timeRange && event.timeRange.start ? event.timeRange.start : '09:00');
-  const endMinutes = timeToMinutes(event.timeRange && event.timeRange.end ? event.timeRange.end : '18:00');
-  if (endMinutes <= startMinutes) return [];
-
-  const keys = [];
-  dates.forEach((date) => {
-    for (let cursor = startMinutes; cursor + granularity <= endMinutes; cursor += granularity) {
-      keys.push(`${date}_${minutesToTime(cursor)}-${minutesToTime(cursor + granularity)}`);
-    }
-  });
-  return keys;
+  return key => typeof key === 'string' && suffixes.has(key.slice(10)) && validDay(key.slice(0, 10));
 };
 
 const isValidWeekTimeString = (value, allowEndOfDay = false) => {
@@ -468,8 +458,6 @@ const validateEventInput = (payload, partial = false) => {
       errors.push('日期范围不合法');
     } else if (payload.dateRange.start > payload.dateRange.end) {
       errors.push('开始日期不能晚于结束日期');
-    } else if (countDaysInclusive(payload.dateRange.start, payload.dateRange.end) > DATE_SPAN_LIMIT_DAYS) {
-      errors.push(`日期范围不能超过${DATE_SPAN_LIMIT_DAYS}天`);
     }
   }
 
@@ -533,11 +521,9 @@ const validateConfirmedSlots = (slots, event) => {
   if (!Array.isArray(slots) || slots.length === 0) {
     return ['缺少确认时间'];
   }
-  if (slots.length > 200) {
-    errors.push('确认时间数量过多');
-  }
+  const acceptsSlot = event ? createSlotValidator(event) : null;
+  if (event && !acceptsSlot) return ['活动时间配置异常'];
 
-  const validKeys = event ? new Set(generateEventSlotKeys(event)) : null;
   const isDateOnly = String((event && event.timeMode) || '').toLowerCase() === 'date_only';
   const seen = new Set();
 
@@ -554,7 +540,7 @@ const validateConfirmedSlots = (slots, event) => {
     }
 
     if (isDateOnly) {
-      if (validKeys && !validKeys.has(slot.date)) {
+      if (acceptsSlot && !acceptsSlot(slot.date)) {
         errors.push(`${label}日期不可选`);
         return;
       }
@@ -570,7 +556,7 @@ const validateConfirmedSlots = (slots, event) => {
     }
 
     const key = `${slot.date}_${slot.startTime}-${slot.endTime}`;
-    if (validKeys && !validKeys.has(key)) {
+    if (acceptsSlot && !acceptsSlot(key)) {
       errors.push(`${label}时间不在活动可选范围内`);
       return;
     }
@@ -878,12 +864,17 @@ app.post('/api/events', verifyToken, async (req, res) => {
     const openid = req.user.openid;
     const body = req.body || {};
     const inputErrors = validateEventInput(body);
+    if (body.creatorNickName !== undefined) {
+      const nicknameError = validateNickname(body.creatorNickName);
+      if (nicknameError) inputErrors.push(nicknameError);
+      else body.creatorNickName = body.creatorNickName.trim();
+    }
     if (inputErrors.length > 0) {
       return res.status(400).json({ success: false, error: inputErrors[0], details: inputErrors });
     }
 
     // 时间范围必须能生成至少一个可选格子，避免创建出「零可选」活动
-    if (generateEventSlotKeys(body).length === 0) {
+    if (!createSlotValidator(body)) {
       return res.status(400).json({ success: false, error: '时间范围不足一个时间粒度，无法生成可选的格子' });
     }
 
@@ -1008,6 +999,10 @@ app.put('/api/events/:id', verifyToken, async (req, res) => {
       return res.status(400).json({ success: false, error: inputErrors[0], details: inputErrors });
     }
 
+    if (has('allowInvite') && updates.allowInvite !== existing.allowInvite) {
+      updates.inviteVersion = randomUUID();
+    }
+
     const currentStatus = String(existing.status || '').toUpperCase();
     const touchesGrid = ['dateRange', 'timeRange', 'granularity', 'timeMode'].some(field => has(field));
 
@@ -1023,7 +1018,8 @@ app.put('/api/events/:id', verifyToken, async (req, res) => {
       merged.timeRange = { start: updates.timeRange.start, end: updates.timeRange.end };
     }
 
-    if (touchesGrid && generateEventSlotKeys(merged).length === 0) {
+    const acceptsSlot = touchesGrid && createSlotValidator(merged);
+    if (touchesGrid && !acceptsSlot) {
       return res.status(400).json({ success: false, error: '时间范围不足一个时间粒度，无法生成可选的格子' });
     }
 
@@ -1065,10 +1061,9 @@ app.put('/api/events/:id', verifyToken, async (req, res) => {
     let prunedSlots = 0;
     let prunedParticipants = 0;
     if (touchesGrid) {
-      const validKeys = new Set(generateEventSlotKeys(merged));
       updates.participants = (base.participants || []).map((participant) => {
         const plain = toPlainParticipant(participant);
-        const kept = plain.availableSlots.filter(slot => validKeys.has(slot));
+        const kept = plain.availableSlots.filter(acceptsSlot);
         if (kept.length !== plain.availableSlots.length) {
           prunedParticipants += 1;
           prunedSlots += plain.availableSlots.length - kept.length;
@@ -1122,7 +1117,7 @@ app.delete('/api/events/:id', verifyToken, async (req, res) => {
 app.post('/api/events/:id/availability', verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const { nickName, avatarUrl, availableSlots, isProxy } = req.body || {};
+    const { nickName: rawName, avatarUrl, availableSlots, isProxy } = req.body || {};
     const openid = isProxy ? '' : req.user.openid;
     const event = await Event.findOne({ id });
     if (!event) return res.status(404).json({ success: false, error: '未找到' });
@@ -1139,10 +1134,10 @@ app.post('/api/events/:id/availability', verifyToken, async (req, res) => {
     if (!Array.isArray(availableSlots)) {
       return res.status(400).json({ success: false, error: 'availableSlots 必须是数组' });
     }
-    if (typeof nickName !== 'string' || nickName.trim().length === 0 || nickName.length > 50) {
-      return res.status(400).json({ success: false, error: '昵称不合法' });
-    }
-    if (availableSlots.length > 3000 || availableSlots.some(slot => typeof slot !== 'string' || slot.length > 80)) {
+    const nicknameError = validateNickname(rawName);
+    if (nicknameError) return res.status(400).json({ success: false, error: nicknameError });
+    const nickName = rawName.trim();
+    if (availableSlots.some(slot => typeof slot !== 'string' || slot.length > 80)) {
       return res.status(400).json({ success: false, error: '可用时间数据不合法' });
     }
 
@@ -1152,18 +1147,19 @@ app.post('/api/events/:id/availability', verifyToken, async (req, res) => {
     });
 
     // 「允许参与者邀请」关闭后，新成员不能只凭活动 ID 自行加入
-    if (!isProxy && existingIndex < 0 && event.allowInvite === false) {
-      return res.status(403).json({ success: false, error: '该活动已关闭邀请，无法加入' });
+    if (!isProxy && existingIndex < 0 && event.allowInvite === false
+      && !canManageEvent(event, openid) && req.body.inviteToken !== eventInvite(event)) {
+      return res.status(403).json({ success: false, error: '请让发起人或管理员重新分享邀请' });
     }
 
     // 白名单校验：只接受活动当前网格内的格子，并去重
-    const validKeys = new Set(generateEventSlotKeys(event));
-    if (validKeys.size === 0) {
+    const acceptsSlot = createSlotValidator(event);
+    if (!acceptsSlot) {
       return res.status(409).json({ success: false, error: '活动时间配置异常，暂时无法提交' });
     }
     const uniqueSlots = new Set();
     for (const slot of availableSlots) {
-      if (!validKeys.has(slot)) {
+      if (!acceptsSlot(slot)) {
         return res.status(400).json({ success: false, error: '提交的时间不在活动允许的范围内' });
       }
       uniqueSlots.add(slot);
@@ -1393,14 +1389,12 @@ app.post('/api/events/:id/members', verifyToken, async (req, res) => {
 // 9. 全局更新用户资料
 app.post('/api/user/profile', verifyToken, async (req, res) => {
   try {
-    const { nickName, avatarUrl } = req.body || {};
+    const { avatarUrl } = req.body || {};
     const openid = req.user.openid;
-
-    if (nickName !== undefined) {
-      if (typeof nickName !== 'string' || nickName.trim().length === 0 || nickName.trim().length > 20) {
-        return res.status(400).json({ success: false, error: '昵称不能为空且不能超过20个字' });
-      }
-    }
+    const rawName = req.body?.nickName;
+    const nicknameError = rawName === undefined ? '' : validateNickname(rawName);
+    if (nicknameError) return res.status(400).json({ success: false, error: nicknameError });
+    const nickName = rawName?.trim();
     if (avatarUrl !== undefined) {
       if (typeof avatarUrl !== 'string' || avatarUrl.length > 500
         || !/^https?:\/\//i.test(avatarUrl)) {

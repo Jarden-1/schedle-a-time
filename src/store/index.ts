@@ -39,7 +39,7 @@ interface AppState {
   createEventAPI: (form: CreateEventForm) => Promise<Event | null | 'NEED_LOGIN'>;
   updateEventAPI: (eventId: string, updates: Partial<Event>) => Promise<boolean>;
   deleteEventAPI: (eventId: string) => Promise<boolean>;
-  updateAvailabilityAPI: (eventId: string, nickName: string, availableSlots: string[], isProxy?: boolean) => Promise<{ success: boolean; error?: string }>;
+  updateAvailabilityAPI: (eventId: string, nickName: string, availableSlots: string[], isProxy?: boolean, inviteToken?: string) => Promise<{ success: boolean; error?: string }>;
   confirmTimeAPI: (eventId: string, slots: Slot | Slot[]) => Promise<{ success: boolean; error?: string }>;
   manageMemberAPI: (eventId: string, targetOpenid: string | undefined, targetNickName: string, action: 'SET_ADMIN' | 'REMOVE_ADMIN' | 'KICK_MEMBER' | 'SET_VIP' | 'REMOVE_VIP' | 'RENAME_MEMBER', targetParticipantId?: string, targetDisplayName?: string) => Promise<{ success: boolean; error?: string }>;
   /** 普通参与者退出活动（只按自己的 openid 移除，不需要管理权限） */
@@ -105,6 +105,19 @@ const resolveAnnouncementReadState = (announcement: Announcement | null) => {
 const resolveProfileTabAnnouncementDotState = (announcement: Announcement | null) => {
   const seenId = Taro.getStorageSync('lastSeenProfileTabAnnouncementId') || '';
   return !!announcement?.id && announcement.id !== seenId;
+};
+
+// 长活动的明细可能超过本地存储容量。缓存只放列表所需信息，失败不应覆盖服务端成功结果。
+const cacheEvents = (events: Event[]) => {
+  try {
+    const list = events.map(({ inviteToken, participants, ...event }) => ({
+      ...event,
+      participants: participants.map(p => ({ ...p, availableSlots: [] }))
+    }));
+    Taro.setStorageSync('events', list);
+  } catch {
+    try { Taro.removeStorageSync('events'); } catch { /* 缓存不可用时保留内存列表 */ }
+  }
 };
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -213,7 +226,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       set({ events: collected, loading: false });
-      Taro.setStorageSync('events', collected);
+      cacheEvents(collected);
     } catch (error) {
       console.error('Fetch events error:', error);
 
@@ -254,7 +267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       title: form.title,
       description: form.description,
       creatorId: current.openid || current.id,
-      creatorNickName: current.nickName,
+      creatorNickName: form.creatorNickName.trim(),
       allowInvite: form.allowInvite,
       isDecisionPublic: form.isDecisionPublic,
       adminIds: [],
@@ -267,7 +280,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       participants: [{
         userId: current.openid || current.id,
         openid: current.openid,
-        nickName: current.nickName,
+        nickName: form.creatorNickName.trim(),
         avatarUrl: current.avatarUrl, // 确保把真实头像带过去
         availableSlots: [],
         submittedAt: new Date().toISOString()
@@ -283,7 +296,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           events: [result.data, ...state.events],
           loading: false
         }));
-        Taro.setStorageSync('events', get().events);
+        cacheEvents(get().events);
         track(TRACK.EVENT_CREATE_SUCCESS, {
           timeMode: String(form.timeMode),
           participantCount: 1
@@ -326,7 +339,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         events: state.events.map((e) => e.id === eventId ? updatedEvent : e),
         currentEvent: state.currentEvent?.id === eventId ? updatedEvent : state.currentEvent
       }));
-      Taro.setStorageSync('events', get().events);
+      cacheEvents(get().events);
       return true;
     } catch (error) {
       console.error('Update event error:', error);
@@ -343,7 +356,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           events: state.events.filter((e) => e.id !== eventId),
           loading: false
         }));
-        Taro.setStorageSync('events', get().events);
+        cacheEvents(get().events);
         return true;
       }
       throw new Error('删除失败');
@@ -354,7 +367,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  updateAvailabilityAPI: async (eventId: string, nickName: string, availableSlots: string[], isProxy?: boolean) => {
+  updateAvailabilityAPI: async (eventId: string, nickName: string, availableSlots: string[], isProxy?: boolean, inviteToken?: string) => {
     set({ loading: true });
     try {
       const currentUser = get().currentUser;
@@ -366,6 +379,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         avatarUrl,
         openid,
         availableSlots,
+        inviteToken,
         isProxy: isProxy === true
       }) as AvailabilityResult;
 
@@ -476,7 +490,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set((state) => {
         const remainingEvents = state.events.filter(e => e.id !== eventId);
-        Taro.setStorageSync('events', remainingEvents);
+        cacheEvents(remainingEvents);
         return {
           events: remainingEvents,
           currentEvent: state.currentEvent?.id === eventId ? null : state.currentEvent,
@@ -493,18 +507,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // 🚨 新增：全局更新用户资料的方法
   updateUserProfileAPI: async (nickName?: string, avatarUrl?: string) => {
-    try {
-      const result = await requestAPI('/user/profile', 'POST', { nickName, avatarUrl });
-      if (result && result.success) {
-        // 🚨 核心杀招：更新完云端后，静默刷新一下本地列表，让旧活动的头像昵称瞬间变身！
-        get().fetchEvents();
-        return true;
-      }
-      return false;
-    } catch (error) {
-      console.error('更新全局用户资料失败:', error);
-      return false;
-    }
+    const result = await requestAPI('/user/profile', 'POST', { nickName, avatarUrl });
+    if (!result?.success) throw new Error(result?.error || '资料保存失败，请重试');
+    get().fetchEvents();
+    return true;
   },
 
   weeklyUnavailableSlots: Taro.getStorageSync('weeklyUnavailableSlots') || [],
@@ -605,7 +611,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const dropCachedEvent = () => {
       set((state) => {
         const remaining = state.events.filter(e => e.id !== eventId);
-        Taro.setStorageSync('events', remaining);
+        cacheEvents(remaining);
         return { events: remaining };
       });
     };

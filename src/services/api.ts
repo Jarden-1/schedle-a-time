@@ -24,7 +24,8 @@ export const requestRawAPI = async (endpoint: string, method: ApiMethod = 'GET',
   });
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
-    const errorMsg = (res.data as any)?.error || `请求失败 (${res.statusCode})`;
+    const sizeError = res.statusCode === 413 ? '本次提交的数据量过大，请减少选中的格子' : '';
+    const errorMsg = (res.data as any)?.error || sizeError || `请求失败 (${res.statusCode})`;
     const apiError = new Error(errorMsg);
     (apiError as any).statusCode = res.statusCode;
     throw apiError;

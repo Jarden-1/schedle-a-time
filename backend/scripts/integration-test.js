@@ -266,6 +266,36 @@ const cleanup = async () => {
       availableSlots: ['2026-05-09_09:00-09:30']
     }, 200);
 
+    // 两年共 731 天，每天 18 格，覆盖长跨度、旧 3000 格及默认 JSON 大小上限。
+    const eventPath = '/api/events/' + eventId;
+    const changed = await expectStatus('PUT', eventPath, ownerToken, {
+      dateRange: { start: '2027-01-01', end: '2028-12-31' },
+      timeRange: { start: '09:00', end: '18:00' }, allowInvite: false
+    }, 200);
+    const inviteToken = changed.data.data.inviteToken;
+    if (!inviteToken) throw new Error('missing manager invite');
+    const guest = jwt.sign({ openid: '__test_guest_' + eventId }, process.env.JWT_SECRET, { expiresIn: '10m' });
+    const privateView = await expectStatus('GET', eventPath, guest, undefined, 200);
+    if (privateView.data.data.inviteToken) throw new Error('guest received manager invite');
+    const availableSlots = [];
+    for (let d = 0; d < 731; d++) {
+      const day = new Date(Date.UTC(2027, 0, 1 + d)).toISOString().slice(0, 10);
+      for (let h = 9; h < 18; h++) {
+        const hour = String(h).padStart(2, '0');
+        availableSlots.push(day + '_' + hour + ':00-' + hour + ':30', day + '_' + hour + ':30-' + (h + 1) + ':00');
+      }
+    }
+    await expectStatus('POST', eventPath + '/availability', guest, { nickName: 'Guest', availableSlots: [] }, 403);
+    await expectStatus('POST', eventPath + '/availability', guest, { nickName: 'Guest', availableSlots, inviteToken }, 200);
+    const full = await expectStatus('GET', eventPath, guest, undefined, 200);
+    if (!full.data.data.participants.some(p => p.availableSlots?.length === 13158)) throw new Error('lost slots');
+    await expectStatus('POST', eventPath + '/availability', guest,
+      { nickName: 'Guest', availableSlots: ['2028-02-29_09:05-09:35'] }, 400);
+    const narrowed = await expectStatus('PUT', eventPath, ownerToken, {
+      dateRange: { start: '2028-02-29', end: '2028-02-29' }
+    }, 200);
+    if (!narrowed.data.data.participants.some(p => p.availableSlots?.length === 18)) throw new Error('incorrect pruning');
+
     await cleanup();
     console.log('integration smoke test completed');
   } catch (err) {

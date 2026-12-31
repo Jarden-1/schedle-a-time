@@ -1,11 +1,14 @@
+import { vibrateShort } from '@/utils/haptics';
 import Taro, { useLoad } from '@tarojs/taro';
 import { View, Text, Button, ScrollView, Image } from '@tarojs/components';
 import { useState, useMemo, useCallback } from 'react';
 import { Event, TimeMode } from '@/types';
 import { useAppStore } from '@/store';
-import { buildUserProfile, formatDate, generateDateSlots, generateTimeSlots, hasCompleteUserProfile, mapWeeklyUnavailableToEventSlots, parseSlotKey } from '@/utils';
+import { buildUserProfile, formatDate, generateDateSlots, generateTimeSlots, hasCompleteUserProfile, mapWeeklyUnavailableToEventSlots } from '@/utils';
+import DatePager, { useDatePage } from '@/components/DatePager';
 import TimeGridSelector from '@/components/TimeGridSelector';
 import Loading from '@/components/Loading';
+import { nicknameError } from '@/utils/nickname';
 import LoginCard from '@/components/LoginCard';
 import { findParticipantForSelection, getSubmitNickName, isProxyRoute } from './helpers';
 import './index.scss';
@@ -21,6 +24,7 @@ export default function SelectTime() {
   usePageView('event_select');
   const [event, setEvent] = useState<Event | null>(null);
   const [nickname, setNickname] = useState('');
+  const [inviteToken, setInviteToken] = useState<string>();
   const [isProxyMode, setIsProxyMode] = useState(false);
   const [selectedSlots, setSelectedSlots] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
@@ -83,6 +87,7 @@ export default function SelectTime() {
     const { id, nickname: nick } = options as any;
     const proxyMode = isProxyRoute(options);
     setIsProxyMode(!!proxyMode);
+    if (!proxyMode && options.invite) setInviteToken(options.invite);
 
     // 先从本地查找，同时异步获取云端最新数据
     const localEvent = events.find((e) => e.id === id);
@@ -133,7 +138,8 @@ export default function SelectTime() {
     settings?: { weeklyUnavailableSlots: string[]; autoApplyWeeklyUnavailable: boolean }
   ) => {
     let target = null;
-    const decodedNick = nick ? decodeURIComponent(nick).trim() : '';
+    let decodedNick = (nick || '').trim();
+    try { decodedNick = decodeURIComponent(decodedNick); } catch { /* 微信可能已解码含百分号的昵称 */ }
 
     // 本人填写：只认 openid。
     // 之前还会退化到昵称匹配，导致「和代填成员同名」的填写人看到别人的整片选中。
@@ -146,11 +152,10 @@ export default function SelectTime() {
       target = evt.participants.find((p) => p.nickName === decodedNick);
     }
 
-    const allKeys = getEventSlotKeys(evt);
     // 常规不可用时段只作为「红色提示」，不再影响默认选中状态
     const shouldHint = settings?.autoApplyWeeklyUnavailable === true;
     const unavailableKeys = shouldHint && (evt.timeMode === TimeMode.TIME_SLOT || (evt.timeMode as any) === 'TIME_SLOT')
-      ? mapWeeklyUnavailableToEventSlots(allKeys, settings?.weeklyUnavailableSlots || [])
+      ? mapWeeklyUnavailableToEventSlots(getEventSlotKeys(evt), settings?.weeklyUnavailableSlots || [])
       : new Set<string>();
     setFixedUnavailableKeys(unavailableKeys);
     if (unavailableKeys.size > 0 && !Taro.getStorageSync(PRESET_UNAVAILABLE_TIP_KEY)) {
@@ -175,43 +180,7 @@ export default function SelectTime() {
     }
   };
 
-  const timeSlots = useMemo(() => {
-    if (!event) return [];
-    if (event.timeMode === 'date_only') {
-      // 🚨 用 dayjs 生成，避免 toISOString() 在东八区凌晨退回前一天
-      return generateDateSlots(event.dateRange.start, event.dateRange.end);
-    }
-
-    return generateTimeSlots(
-      event.dateRange.start,
-      event.dateRange.end,
-      event.timeRange?.start || '09:00',
-      event.timeRange?.end || '18:00',
-      event.granularity
-    );
-  }, [event]);
-
-  const dateLabels = useMemo((): string[] => {
-    if (!event) return [];
-    return generateDateSlots(event.dateRange.start, event.dateRange.end);
-  }, [event]);
-
-  const rowLabels = useMemo((): string[] => {
-    if (!event) return [];
-    if (event.timeMode !== TimeMode.TIME_SLOT) return [];
-
-    // 从 timeSlots 中提取 startTime 列表（保证与现有 slotKey 格式完全一致）
-    const set = new Set<string>();
-    timeSlots.forEach((k) => {
-      try {
-        const { startTime } = parseSlotKey(k);
-        set.add(startTime);
-      } catch {
-        // ignore
-      }
-    });
-    return Array.from(set).sort();
-  }, [event, timeSlots]);
+  const { slotKeys: timeSlots, rowLabels, dateLabels, pager } = useDatePage(event);
 
   const actionHintText = useMemo(() => {
     if (!event) return '';
@@ -243,9 +212,10 @@ export default function SelectTime() {
   }, []);
 
   const handleInvert = useCallback(() => {
-    const newSet = new Set(timeSlots.filter((s) => !selectedSlots.has(s)));
+    if (!event) return;
+    const newSet = new Set(getEventSlotKeys(event).filter((s) => !selectedSlots.has(s)));
     setSelectedSlots(newSet);
-  }, [selectedSlots, timeSlots]);
+  }, [selectedSlots, event, getEventSlotKeys]);
 
   const handleApplyWeeklyUnavailable = useCallback(async () => {
     if (!event) return;
@@ -263,6 +233,12 @@ export default function SelectTime() {
 
     if (!finalNickname) {
       Taro.showToast({ title: isProxyMode ? '请填写代填昵称' : '请先完成登录资料', icon: 'none' });
+      return;
+    }
+
+    const error = nicknameError(finalNickname);
+    if (error) {
+      Taro.showToast({ title: error, icon: 'none' });
       return;
     }
 
@@ -303,7 +279,7 @@ export default function SelectTime() {
 
     try {
       track(TRACK.SELECT_SUBMIT, { slotCount: selectedSlots.size, isProxy: isProxyMode ? 1 : 0 });
-      const result = await updateAvailabilityAPI(event.id, finalNickname, Array.from(selectedSlots), isProxyMode);
+      const result = await updateAvailabilityAPI(event.id, finalNickname, Array.from(selectedSlots), isProxyMode, inviteToken);
       Taro.hideLoading();
 
       if (result.success) {
@@ -424,15 +400,15 @@ export default function SelectTime() {
             套用预设
           </View>
           <View className="pill-btn" onClick={handleClear}>
-            清空
+            {pager.pages > 1 ? '全部清空' : '清空'}
           </View>
           <View className="pill-btn" onClick={handleInvert}>
-            反选
+            {pager.pages > 1 ? '全部反选' : '反选'}
           </View>
           <View
             className={`pill-btn ${forceDragMode ? 'pill-btn--active' : ''}`}
             onClick={() => {
-              try { Taro.vibrateShort(); } catch { /* ignore */ }
+              void vibrateShort();
               setForceDragMode((v) => !v);
             }}
           >
@@ -447,9 +423,11 @@ export default function SelectTime() {
         ) : null}
       </View>
 
+      <DatePager {...pager} />
       {event.timeMode === TimeMode.TIME_SLOT ? (
         <View className="time-grid-container time-grid-container--matrix">
           <TimeGridSelector
+            key={pager.from}
             slotKeys={timeSlots}
             selected={selectedSlots}
             onChange={(next) => setSelectedSlots(next)}
@@ -460,7 +438,7 @@ export default function SelectTime() {
           />
         </View>
       ) : (
-        <ScrollView className="time-grid-container" scrollY scrollWithAnimation>
+        <ScrollView key={pager.from} className="time-grid-container" scrollY scrollWithAnimation>
           <View className="date-section" style={{ marginTop: '10px' }}>
             <View className="slots-grid">
               {timeSlots.map((slot) => (

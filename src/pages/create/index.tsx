@@ -2,8 +2,9 @@ import Taro from '@tarojs/taro';
 import { View, Text, Button, Input as TaroInput, Textarea as TaroTextarea, Picker, Radio, RadioGroup, Label, Switch, Image } from '@tarojs/components';
 import { useState } from 'react';
 import { CreateEventForm, TimeMode, TimeGranularity } from '@/types';
-import { snapTime, generateDateSlots, generateTimeSlots } from '@/utils';
+import { snapTime, timeToMinutes, generateDateSlots, generateTimeSlots } from '@/utils';
 import { useAppStore } from '@/store';
+import { nicknameError } from '@/utils/nickname';
 import { uploadAvatarToServer } from '@/services/avatar';
 import { buildUserProfile } from '@/utils';
 import './index.scss';
@@ -66,7 +67,7 @@ export default function CreateEvent() {
         return;
       }
 
-      // 🚨 新增：自动填报逻辑
+      let filled = false;
       if (isAutoFill && updateAvailabilityAPI) {
         try {
           let allSlots: string[] = [];
@@ -81,27 +82,33 @@ export default function CreateEvent() {
               finalPayload.granularity
             );
           }
-          // 静默提交发起人的可用时间 (isProxyMode = false)
-          await updateAvailabilityAPI(result.id, finalPayload.creatorNickName, allSlots, false);
+          const submitted = await updateAvailabilityAPI(result.id, finalPayload.creatorNickName.trim(), allSlots, false);
+          filled = submitted.success;
         } catch (err) {
           console.error('自动填报失败，但不影响创建', err);
         }
       }
 
-      Taro.showToast({
-        title: '创建成功',
-        icon: 'success'
-      });
+      if (isAutoFill && !filled) {
+        await Taro.showModal({
+          title: '活动已创建',
+          content: '自动填报未成功，请在下一页选择空闲时间，无需重新创建。',
+          showCancel: false,
+          confirmText: '去填报'
+        });
+      } else {
+        Taro.showToast({ title: '创建成功', icon: 'success' });
+      }
 
       setTimeout(() => {
-        if (isAutoFill) {
+        if (filled) {
           // 已经填报，直接去详情页分享
           Taro.redirectTo({ url: `/pages/event/detail/index?id=${result.id}` });
         } else {
           // 未填报，去选择页让发起人手动涂抹
           Taro.redirectTo({ url: `/pages/event/select/index?id=${result.id}` });
         }
-      }, 1000);
+      }, isAutoFill && !filled ? 0 : 1000);
     } catch (error) {
       Taro.showToast({ title: '创建失败，请重试', icon: 'none' });
     }
@@ -112,8 +119,9 @@ export default function CreateEvent() {
       Taro.showToast({ title: '请输入事件标题', icon: 'none' });
       return;
     }
-    if (!form.creatorNickName.trim()) {
-      Taro.showToast({ title: '请输入您的昵称', icon: 'none' });
+    const error = nicknameError(form.creatorNickName);
+    if (error) {
+      Taro.showToast({ title: error, icon: 'none' });
       return;
     }
     if (form.startDate > form.endDate) {
@@ -121,9 +129,10 @@ export default function CreateEvent() {
       return;
     }
 
-    setUserNickName(form.creatorNickName);
+    const creatorNickName = form.creatorNickName.trim();
+    setUserNickName(creatorNickName);
 
-    let payloadForm = { ...form };
+    const payloadForm = { ...form, creatorNickName };
     if (form.timeMode === TimeMode.TIME_SLOT) {
       if (!form.startTime || !form.endTime) {
         Taro.showToast({ title: '请选择具体时段', icon: 'none' });
@@ -141,14 +150,7 @@ export default function CreateEvent() {
       }
 
       // 🚨 拒绝「零可选格子」的活动：避免创建出来谁都没法选
-      const previewSlots = generateTimeSlots(
-        payloadForm.startDate,
-        payloadForm.endDate,
-        payloadForm.startTime || '00:00',
-        payloadForm.endTime || '00:00',
-        payloadForm.granularity
-      );
-      if (previewSlots.length === 0) {
+      if (timeToMinutes(snappedEnd) - timeToMinutes(snappedStart) < payloadForm.granularity) {
         Taro.showToast({ title: '时间范围不足一个粒度，请调整时段', icon: 'none' });
         return;
       }
@@ -161,7 +163,8 @@ export default function CreateEvent() {
 
   // 🚨 新增：在当前页处理头像选择、上传、登录并自动接续创建流程！
   const handleChooseAvatar = async (e: any) => {
-    const avatarPath = e.detail.avatarUrl;
+    const avatarPath = e?.detail?.avatarUrl;
+    if (!avatarPath || tempAvatar) return;
     setTempAvatar(avatarPath);
     
     try {
@@ -174,9 +177,10 @@ export default function CreateEvent() {
         userOpenid = userRes.openid;
       });
 
-      setCurrentUser(buildUserProfile(userOpenid, form.creatorNickName, fileId));
+      setCurrentUser(buildUserProfile(userOpenid, form.creatorNickName.trim(), fileId));
 
       Taro.hideLoading();
+      setTempAvatar('');
       setShowAvatarModal(false);
       Taro.showToast({ title: '授权成功，正在创建...', icon: 'none' });
 
@@ -184,6 +188,7 @@ export default function CreateEvent() {
       await submitEventData();
 
     } catch (err: any) {
+      setTempAvatar('');
       Taro.hideLoading();
       Taro.showToast({ title: err?.message || '操作失败', icon: 'none' });
     }
@@ -291,7 +296,7 @@ export default function CreateEvent() {
             placeholder="参与者将看到此昵称"
             value={form.creatorNickName}
             onInput={(e: any) => setForm({ ...form, creatorNickName: e.detail.value })}
-            maxlength={20}
+            maxlength={-1}
           />
 
           <View className="setting-group">
@@ -333,7 +338,7 @@ export default function CreateEvent() {
               </View>
               <View className="setting-desc">
                 <Text className="setting-desc-icon">i</Text>
-                <Text>事件参与者是否可以邀请其他人加入该事件。</Text>
+                <Text>关闭后，仅发起人和管理员可生成邀请。收到原邀请卡片的人仍可加入。</Text>
               </View>
             </View>
           </View>
@@ -357,6 +362,7 @@ export default function CreateEvent() {
               className="modal-avatar-btn"
               openType="chooseAvatar"
               onChooseAvatar={handleChooseAvatar}
+              disabled={!!tempAvatar}
             >
               {tempAvatar ? (
                 <Image src={tempAvatar} className="avatar-img" mode="aspectFill" />
@@ -365,7 +371,7 @@ export default function CreateEvent() {
               )}
             </Button>
             
-            <Button className="modal-close-btn" onClick={() => setShowAvatarModal(false)}>取消</Button>
+            <Button className="modal-close-btn" disabled={!!tempAvatar} onClick={() => setShowAvatarModal(false)}>取消</Button>
           </View>
         </View>
       )}

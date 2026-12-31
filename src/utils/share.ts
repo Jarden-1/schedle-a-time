@@ -27,7 +27,8 @@ export const generateShareInfo = (event: any) => {
 
   return {
     title: shareTitle,
-    path: `/pages/event/detail/index?id=${event.id}`,
+    path: '/pages/event/detail/index?id=' + event.id
+      + (event.allowInvite === false && event.viewerCanManage && event.inviteToken ? '&invite=' + event.inviteToken : ''),
     imageUrl: bgUrl
   };
 };

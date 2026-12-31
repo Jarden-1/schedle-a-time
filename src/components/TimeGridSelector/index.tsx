@@ -1,3 +1,4 @@
+import { vibrateShort } from '@/utils/haptics';
 import Taro from '@tarojs/taro';
 import { View, ScrollView, Text } from '@tarojs/components';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -338,7 +339,7 @@ export default function TimeGridSelector(props: Props) {
         if (touchSessionRef.current.id !== sid) return;
         const pos = pointToCell(t.clientX, t.clientY);
         if (pos) {
-          try { Taro.vibrateShort(); } catch { /* ignore */ }
+          void vibrateShort();
           enterDragMode(pos, true);
         }
       });
@@ -376,11 +377,7 @@ export default function TimeGridSelector(props: Props) {
     if (lastPosRef.current?.row === pos.row && lastPosRef.current?.col === pos.col) return;
 
     // 🚨 新增：触觉补偿，划入新格子时触发极轻微的短震动
-    try {
-      Taro.vibrateShort({ type: 'light' } as any);
-    } catch {
-      /* 部分机型不支持带参数，兼容忽略 */
-    }
+    void vibrateShort(true);
 
     lastPosRef.current = pos;
     applyRect(dragStartRef.current, pos);

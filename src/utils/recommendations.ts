@@ -185,7 +185,7 @@ export const findBestSlidingWindows = (
       }
     });
 
-    const maxAvailable = Math.max(...allWindows.map(w => w.availableCount), 0);
+    const maxAvailable = allWindows.reduce((max, w) => Math.max(max, w.availableCount), 0);
     if (maxAvailable > 0) break;
 
     currentDuration -= granularityMinutes;
@@ -197,7 +197,7 @@ export const findBestSlidingWindows = (
     : undefined;
 
   const top5: any[] = [];
-  const maxAvailable = Math.max(...allWindows.map(w => w.availableCount), 0);
+  const maxAvailable = allWindows.reduce((max, w) => Math.max(max, w.availableCount), 0);
   const earliestQualifiedWindow = [...allWindows]
     .filter(w => w.matchRate >= 0.5)
     .sort((a, b) => getWindowSortKey(a).localeCompare(getWindowSortKey(b)))[0];
@@ -251,64 +251,55 @@ export const findBestDateWindows = (
   const { nameByKey, vipKeys } = buildIdentityContext(participants, vipIds);
   const sortedSlots = [...candidateSlots].sort((a, b) => a.slot.date.localeCompare(b.slot.date));
 
-  let currentDays = Math.min(targetDays, sortedSlots.length);
+  // 反向统计每个人从当天起连续有空的天数，避免长活动逐天缩短目标、反复遍历。
+  let streaks = new Map<string, number>();
+  let currentDays = 0;
   let allWindows: any[] = [];
-  let isDowngraded = false;
-
-  while (currentDays >= 1) {
-    allWindows = [];
-    for (let i = 0; i <= sortedSlots.length - currentDays; i++) {
-      const windowSlots = sortedSlots.slice(i, i + currentDays);
-      let isConsecutive = true;
-      for (let j = 0; j < windowSlots.length - 1; j++) {
-        const d1 = dayjs(windowSlots[j].slot.date);
-        const d2 = dayjs(windowSlots[j + 1].slot.date);
-        if (d2.diff(d1, 'day') !== 1) {
-          isConsecutive = false; break;
-        }
-      }
-
-      if (isConsecutive || currentDays === 1) {
-        // 🚨 同上：按稳定身份求交集
-        let intersectedIds: string[] = resolveAvailableIds(windowSlots[0]);
-        for (let j = 1; j < windowSlots.length; j++) {
-          const slotIds = resolveAvailableIds(windowSlots[j]);
-          intersectedIds = intersectedIds.filter((id: string) => slotIds.includes(id));
-        }
-        if (intersectedIds.length > 0) {
-          const vCount = intersectedIds.filter((id: string) => vipKeys.has(id)).length;
-          const nCount = intersectedIds.length - vCount;
-          allWindows.push({
-            date: windowSlots[0].slot.date,
-            startDate: windowSlots[0].slot.date,
-            endDate: windowSlots[windowSlots.length - 1].slot.date,
-            availableCount: intersectedIds.length,
-            totalCount: windowSlots[0].totalCount,
-            availableIds: intersectedIds,
-            availableUsers: toDisplayNames(intersectedIds, nameByKey),
-            matchRate: intersectedIds.length / windowSlots[0].totalCount,
-            slotKeys: windowSlots.map(s => s.slot.date),
-            vipCount: vCount,
-            normalCount: nCount,
-            score: (vCount * 10) + nCount
-          });
-        }
-      }
+  for (let i = sortedSlots.length - 1; i >= 0; i--) {
+    const first = sortedSlots[i];
+    const next = sortedSlots[i + 1];
+    if (next && dayjs(next.slot.date).diff(dayjs(first.slot.date), 'day') !== 1) streaks.clear();
+    const ids = resolveAvailableIds(first);
+    const today = new Map<string, number>();
+    let longest = 0;
+    for (const id of ids) {
+      const count = Math.min(targetDays, (streaks.get(id) || 0) + 1);
+      today.set(id, count);
+      longest = Math.max(longest, count);
+    }
+    streaks = today;
+    if (!longest || longest < currentDays) continue;
+    if (longest > currentDays) {
+      currentDays = longest;
+      allWindows = [];
     }
 
-    if (allWindows.length > 0) {
-      if (currentDays < targetDays) isDowngraded = true;
-      break;
-    }
-    currentDays--;
+    const availableIds = ids.filter(id => today.get(id) === currentDays);
+    const vipCount = availableIds.filter(id => vipKeys.has(id)).length;
+    const normalCount = availableIds.length - vipCount;
+    allWindows.push({
+      date: first.slot.date,
+      startDate: first.slot.date,
+      endDate: sortedSlots[i + currentDays - 1].slot.date,
+      availableCount: availableIds.length,
+      totalCount: first.totalCount,
+      availableIds,
+      availableUsers: toDisplayNames(availableIds, nameByKey),
+      matchRate: availableIds.length / first.totalCount,
+      startIndex: i,
+      vipCount,
+      normalCount,
+      score: (vipCount * 10) + normalCount
+    });
   }
 
+  const isDowngraded = currentDays < targetDays;
   const downgradeHint = isDowngraded ? `未找到连续${targetDays}天的最佳组合，已降级推荐连续${currentDays}天` : undefined;
   const top3: any[] = [];
-  const maxAvailable = Math.max(...allWindows.map(w => w.availableCount), 0);
+  const maxAvailable = allWindows.reduce((max, w) => Math.max(max, w.availableCount), 0);
 
   const isTooSimilar = (newWin: any) => top3.some(existing =>
-    existing.slotKeys.some((k: string) => newWin.slotKeys.includes(k)) &&
+    existing.startDate <= newWin.endDate && newWin.startDate <= existing.endDate &&
     (existing.availableIds || []).length === (newWin.availableIds || []).length &&
     (existing.availableIds || []).every((id: string) => (newWin.availableIds || []).includes(id))
   );
@@ -316,8 +307,10 @@ export const findBestDateWindows = (
   const tryAdd = (win: any) => {
     if (top3.length >= 3) return;
     if (!isTooSimilar(win)) {
+      const { startIndex, ...window } = win;
       top3.push({
-        ...win,
+        ...window,
+        slotKeys: sortedSlots.slice(startIndex, startIndex + currentDays).map(s => s.slot.date),
         recommendReason: resolveRecommendationReason(win, {
           hasVips: vipKeys.size > 0,
           vipTotal: vipKeys.size,

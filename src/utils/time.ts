@@ -53,24 +53,15 @@ export const generateTimeSlots = (
   granularity: number
 ): string[] => {
   const slots: string[] = [];
-  const start = dayjs(startDate);
-  const end = dayjs(endDate);
-
-  let currentDate = start;
-  while (currentDate.isBefore(end) || currentDate.isSame(end, 'day')) {
-    let currentMinutes = timeToMinutes(startTime);
-    const endMinutes = timeToMinutes(endTime);
-
-    while (currentMinutes + granularity <= endMinutes) {
-      const slotStart = minutesToTime(currentMinutes);
-      const slotEnd = minutesToTime(currentMinutes + granularity);
-      slots.push(`${currentDate.format('YYYY-MM-DD')}_${slotStart}-${slotEnd}`);
-      currentMinutes += granularity;
-    }
-
-    currentDate = currentDate.add(1, 'day');
+  if (!Number.isFinite(granularity) || granularity <= 0) return slots;
+  const suffixes: string[] = [];
+  const end = timeToMinutes(endTime);
+  for (let m = timeToMinutes(startTime); m + granularity <= end; m += granularity) {
+    suffixes.push('_' + minutesToTime(m) + '-' + minutesToTime(m + granularity));
   }
-
+  for (const date of generateDateSlots(startDate, endDate)) {
+    for (const suffix of suffixes) slots.push(date + suffix);
+  }
   return slots;
 };
 

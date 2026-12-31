@@ -65,6 +65,7 @@ export interface Event {
   creatorNickName: string;
 
   allowInvite: boolean; // 允许参与者邀请
+  inviteToken?: string;
   isDecisionPublic: boolean; // 决策面板是否公开
   adminIds?: string[]; // 管理员 ID 数组
   vipIds?: string[]; // 重点嘉宾的 openid 集合
