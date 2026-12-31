@@ -1,5 +1,5 @@
 /** 小程序版本号：每次发版时同步更新，埋点用它区分版本 */
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.5.1';
 
 /** 埋点事件名常量，避免手写字符串写错 */
 export const TRACK = {
@@ -19,6 +19,10 @@ export const TRACK = {
   EVENT_CREATE_SUCCESS: 'event_create_success',
   EVENT_CREATE_FAIL: 'event_create_fail',
   EVENT_CREATE_NEED_LOGIN: 'event_create_need_login',
+
+  PRICE_NOTE_IMPRESSION: 'price_note_impression',
+  PRICE_NOTE_COPY: 'price_note_copy',
+  PRICE_NOTE_CLOSE: 'price_note_close',
 
   SELECT_SUBMIT: 'select_submit',
   SELECT_SUCCESS: 'select_success',
